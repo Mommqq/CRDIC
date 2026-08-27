@@ -1,0 +1,40 @@
+{
+  "seed": 20260807,
+  "deterministic": true,
+  "paths": {
+    "split_root": "./splits",
+    "kitti_stereo": "./datasets/KITTI",
+    "cityscapes": "./datasets/Cityscapes",
+    "instereo2k": "./datasets/InStereo2K"
+  },
+  "image_sizes": {
+    "kitti_stereo": [128, 256],
+    "cityscapes": [128, 256],
+    "instereo2k": [256, 256]
+  },
+  "batch_size": 8,
+  "eval_batch_size": 4,
+  "workers": 4,
+  "learning_rate": 0.00002,
+  "base_learning_rate": 0.00001,
+  "aux_learning_rate": 0.001,
+  "stage1_lambda_mse": 100.0,
+  "stage1_lambda_lpips": 0.25,
+  "stage1_lambda_rho": 1.0,
+  "stage1_lambda_nll": 0.05,
+  "dual_learning_rate": 0.20,
+  "initial_rate_weight": 1.0,
+  "stage2_lambda_mse": 100.0,
+  "stage2_lambda_lpips": 1.0,
+  "tau_min": 0.02,
+  "tau_max": 0.20,
+  "validation_taus": [0.0, 0.025, 0.05, 0.10, 0.20],
+  "model": {
+    "codec_N": 96,
+    "codec_M": 128,
+    "side_channels": [48, 64, 96, 128, 128],
+    "decoder_channels": [48, 64, 96, 128, 128],
+    "max_disparities": [16, 12, 8, 4, 2],
+    "max_side_correction": 0.25
+  }
+}
