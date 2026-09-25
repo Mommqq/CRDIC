@@ -1,32 +1,29 @@
 # CRDIC
 
-Official training code for **Conditional Residual Decomposition for Distributed Image Compression**.
+Anonymous training implementation of Conditional Residual Decomposition for Distributed Image Compression.
 
-CRDIC separates the residual left by the compressed target representation into an SI-predictable component and a remaining stochastic component. The deterministic path incorporates aligned, reliability-gated side information. A single-pass stochastic branch models the unresolved residual with a scale controlled by the estimated reliability and the inference parameter `tau`.
-
-[Project page](https://mommqq.github.io/CRDIC-project/) · Paper (coming soon)
+CRDIC decomposes reconstruction into a target-only base, a deterministic side-information correction, and a reliability-guided stochastic residual. The stochastic branch uses a single forward pass and does not perform iterative diffusion sampling.
 
 ## Release scope
 
-This repository contains the model, dataset adapters, configuration, and the two training stages used by CRDIC. It intentionally excludes datasets, checkpoints, reconstructions, evaluation scripts, ablation code, and experiment-management utilities.
+This repository contains only model definitions, dataset adapters, losses, reproducibility utilities, configuration, and training entry points. It excludes datasets, checkpoints, reconstructed images, evaluation artifacts, ablation code, and experiment-management scripts.
 
-## Repository layout
+## Layout
 
 ```text
 CRDIC/
-├── configs/
-│   └── train.json
-├── crdic/
-│   ├── __init__.py
-│   ├── data.py
-│   ├── losses.py
-│   ├── model.py
-│   ├── reproducibility.py
-│   └── training.py
-├── train_stage1.py
-├── train_stage2.py
-├── requirements.txt
-└── README.md
+|-- configs/
+|   `-- train.json
+|-- crdic/
+|   |-- data.py
+|   |-- losses.py
+|   |-- model.py
+|   |-- reproducibility.py
+|   `-- training.py
+|-- train_stage1.py
+|-- train_stage2.py
+|-- train_stage3.py
+`-- requirements.txt
 ```
 
 ## Environment
@@ -40,38 +37,32 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-On Windows, activate the environment with `.venv\\Scripts\\activate`.
+On Windows, activate the environment with `.venv\Scripts\activate`.
 
 ## Data preparation
 
-Update the relative dataset locations in `configs/train.json`. The expected layouts are:
+Set the relative dataset locations in `configs/train.json`. The expected layout is:
 
 ```text
 datasets/
-├── KITTI/
-├── Cityscapes/
-│   ├── leftImg8bit/{train,val}/<city>/*_leftImg8bit.png
-│   └── rightImg8bit/{train,val}/<city>/*_rightImg8bit.png
-└── InStereo2K/
-    ├── part*/<scene>/{left,right}.png
-    └── test/test/<scene>/{left,right}.png
+|-- KITTI/
+|-- Cityscapes/
+|   |-- leftImg8bit/{train,val}/<city>/*_leftImg8bit.png
+|   `-- rightImg8bit/{train,val}/<city>/*_rightImg8bit.png
+`-- InStereo2K/
+    |-- part*/<scene>/{left,right}.png
+    `-- test/test/<scene>/{left,right}.png
 ```
 
-KITTI uses pair lists under:
+KITTI pair lists are read from `splits/data_paths`. Each list alternates a target-image path and its paired side-image path. Paths are relative to the KITTI root. The official InStereo2K test split is also used for validation because the dataset does not provide a separate validation split.
 
-```text
-splits/data_paths/KITTI_stereo_train.txt
-splits/data_paths/KITTI_stereo_val.txt
-splits/data_paths/KITTI_stereo_test.txt
-```
+## Three-stage training
 
-Each KITTI list alternates a target-image path and its paired side-image path. Paths are relative to the KITTI root. InStereo2K has no separate validation set; its official test split is used for validation during training.
+Each bitrate is trained independently. Stage 2 loads Stage 1, and Stage 3 loads Stage 2.
 
-## Two-stage training
+### Stage 1: target-only base
 
-### Stage 1: deterministic conditional reconstruction
-
-Stage 1 trains the target codec, entropy model, side-information alignment, reliability prediction, and deterministic conditional decoder. The stochastic branch is frozen and `tau=0`.
+Stage 1 trains only the target codec and entropy model. Its objective is the rate term plus pixel MSE for the target-only reconstruction.
 
 ```bash
 python train_stage1.py \
@@ -81,11 +72,9 @@ python train_stage1.py \
   --output runs/kitti_0p05/stage1
 ```
 
-An optional initialization checkpoint can be supplied with `--checkpoint`. When omitted, the model is initialized from scratch. Only `latest.pt` and `best.pt` are retained.
+### Stage 2: deterministic side-information residual
 
-### Stage 2: stochastic residual learning
-
-Stage 2 loads the best Stage-1 checkpoint, freezes the complete deterministic path, and trains only the stochastic residual branch. The control value is sampled uniformly from the configured `tau_min` and `tau_max` interval.
+Stage 2 freezes the Stage 1 target codec and trains the side encoder, alignment, RACS fusion, deterministic residual head, conditional scale, and reliability prediction. It uses MSE together with reliability and conditional-likelihood terms. LPIPS is monitored but is not optimized.
 
 ```bash
 python train_stage2.py \
@@ -95,19 +84,20 @@ python train_stage2.py \
   --output runs/kitti_0p05/stage2
 ```
 
-Use the same commands with `cityscapes` or `instereo2k` for the other datasets. Train separate Stage-1 models for different target bitrates.
+### Stage 3: stochastic residual
+
+Stage 3 freezes the complete deterministic model and trains only the RGRM stochastic branch. It samples `tau` uniformly from the configured interval and optimizes MSE plus VGG-LPIPS.
+
+```bash
+python train_stage3.py \
+  --config configs/train.json \
+  --dataset kitti_stereo \
+  --checkpoint runs/kitti_0p05/stage2/best.pt \
+  --output runs/kitti_0p05/stage3
+```
+
+Use `cityscapes` or `instereo2k` for the other datasets. The scripts keep only `latest.pt` and `best.pt` in each output directory.
 
 ## Reproducibility
 
-The default configuration uses seed `20260807` and deterministic PyTorch settings. Validation is performed after every epoch. Training stops after the configured patience interval without a meaningful improvement, and each stage stores only its latest and best checkpoints.
-
-## Citation
-
-```bibtex
-@article{xu2026crdic,
-  title   = {Conditional Residual Decomposition for Distributed Image Compression},
-  author  = {Xu, Guojun and Xiang, Jianwen and Zhang, Mingyang and Teng, Tanzhi and Zhou, Junwei},
-  journal = {Under review},
-  year    = {2026}
-}
-```
+The default configuration enables deterministic execution and fixed random seeds. Validation runs after every epoch. Early stopping is based on a stage-specific objective after the configured patience interval.

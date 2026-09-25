@@ -14,6 +14,17 @@ STOCHASTIC_PREFIXES = (
     "residual_head.",
 )
 
+SIDE_INFORMATION_PREFIXES = (
+    "side_encoder.",
+    "deep_projection.",
+    "alignments.",
+    "fusions.",
+    "mean_upsamples.",
+    "mean_head.",
+    "scale_head.",
+    "target_scale_head.",
+)
+
 
 def make_model(config: dict) -> CRDIC:
     values = config["model"]
@@ -30,30 +41,43 @@ def make_model(config: dict) -> CRDIC:
 def stage1_parameters(
     model: CRDIC,
 ) -> tuple[list[torch.nn.Parameter], list[torch.nn.Parameter]]:
-    """Select deterministic parameters and entropy-model quantiles."""
+    """Select the target codec and its entropy-model quantiles."""
     main_parameters: list[torch.nn.Parameter] = []
     auxiliary_parameters: list[torch.nn.Parameter] = []
     for name, parameter in model.named_parameters():
-        if name.startswith(STOCHASTIC_PREFIXES):
-            parameter.requires_grad_(False)
-        elif name.endswith(".quantiles"):
+        enabled = name.startswith("codec.")
+        if enabled and name.endswith(".quantiles"):
             parameter.requires_grad_(True)
             auxiliary_parameters.append(parameter)
-        else:
+        elif enabled:
             parameter.requires_grad_(True)
             main_parameters.append(parameter)
+        else:
+            parameter.requires_grad_(False)
     return main_parameters, auxiliary_parameters
 
 
-def stage2_parameters(model: CRDIC) -> list[torch.nn.Parameter]:
-    """Freeze the deterministic path and select the stochastic branch."""
+def _select_prefixes(
+    model: CRDIC,
+    prefixes: tuple[str, ...],
+) -> list[torch.nn.Parameter]:
     selected: list[torch.nn.Parameter] = []
     for name, parameter in model.named_parameters():
-        enabled = name.startswith(STOCHASTIC_PREFIXES)
+        enabled = name.startswith(prefixes)
         parameter.requires_grad_(enabled)
         if enabled:
             selected.append(parameter)
     return selected
+
+
+def stage2_parameters(model: CRDIC) -> list[torch.nn.Parameter]:
+    """Freeze Stage 1 and select the deterministic SI residual path."""
+    return _select_prefixes(model, SIDE_INFORMATION_PREFIXES)
+
+
+def stage3_parameters(model: CRDIC) -> list[torch.nn.Parameter]:
+    """Freeze the deterministic model and select the stochastic path."""
+    return _select_prefixes(model, STOCHASTIC_PREFIXES)
 
 
 def reliability_loss(output: CRDICOutput) -> Tensor:

@@ -1,4 +1,4 @@
-"""Stage 2: train the CRDIC stochastic residual branch at a fixed bitrate."""
+"""Stage 2: freeze the target codec and learn the deterministic SI residual."""
 
 from __future__ import annotations
 
@@ -9,104 +9,103 @@ import math
 from pathlib import Path
 
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
 from crdic.data import make_datasets, make_loader
-from crdic.losses import VGGPerceptualLoss, stochastic_objective
-from crdic.model import CRDIC
+from crdic.losses import VGGPerceptualLoss
 from crdic.reproducibility import configure_reproducibility
-from crdic.training import make_model, stage2_parameters
-
-
-def psnr(mse: float) -> float:
-    return -10.0 * math.log10(max(mse, 1e-10))
+from crdic.training import (
+    conditional_nll,
+    make_model,
+    reliability_loss,
+    stage2_parameters,
+)
 
 
 @torch.no_grad()
-def evaluate(
-    model: CRDIC,
-    perceptual: VGGPerceptualLoss,
-    loader: torch.utils.data.DataLoader,
-    device: torch.device,
-    taus: list[float],
-    seed: int,
-    max_batches: int,
-) -> list[dict[str, float]]:
+def evaluate(model, perceptual, loader, device, max_batches):
     model.eval()
-    rows = []
-    for tau_index, tau in enumerate(taus):
-        totals = {name: 0.0 for name in (
-            "bpp", "mse", "lpips_vgg", "rho",
-            "beta_target", "stochastic_rms", "pair_lpips_vgg",
-        )}
-        count = 0
-        first_generator = torch.Generator(device=device).manual_seed(seed + 2 * tau_index)
-        second_generator = torch.Generator(device=device).manual_seed(seed + 2 * tau_index + 1)
-        for batch_index, batch in enumerate(loader):
-            if max_batches > 0 and batch_index >= max_batches:
-                break
-            source = batch["source"].to(device, non_blocking=True)
-            side = batch["side"].to(device, non_blocking=True)
-            shape = (source.shape[0], 128, source.shape[-2] // 8, source.shape[-1] // 8)
-            noise1 = torch.randn(shape, generator=first_generator, device=device)
-            noise2 = torch.randn(shape, generator=second_generator, device=device)
-            output1 = model(source, side, tau, noise=noise1, compute_rho_targets=False)
-            output2 = model(source, side, tau, noise=noise2, compute_rho_targets=False)
-            batch_size = source.shape[0]
-            totals["bpp"] += float(output1.rate_bpp.sum())
-            totals["mse"] += float(
-                F.mse_loss(output1.reconstruction, source, reduction="none")
-                .flatten(1).mean(1).sum()
-            )
-            totals["lpips_vgg"] += float(perceptual(source, output1.reconstruction)) * batch_size
-            totals["rho"] += float(output1.rho_maps[-1].mean()) * batch_size
-            totals["beta_target"] += float(output1.theoretical_beta.mean()) * batch_size
-            totals["stochastic_rms"] += float(
-                (output1.reconstruction - output1.conditional_mean).square().mean().sqrt()
-            ) * batch_size
-            totals["pair_lpips_vgg"] += float(
-                perceptual(output1.reconstruction, output2.reconstruction)
-            ) * batch_size
-            count += batch_size
-        row = {name: value / count for name, value in totals.items()}
-        row["tau"] = tau
-        row["psnr"] = psnr(row.pop("mse"))
-        rows.append(row)
-    return rows
+    perceptual.eval()
+    totals = {
+        "bpp": 0.0, "mse": 0.0, "xb_mse": 0.0, "lpips_vgg": 0.0,
+        "rho_loss": 0.0, "rho_mae": 0.0, "nll": 0.0,
+    }
+    count = 0
+    for batch_index, batch in enumerate(loader):
+        if max_batches > 0 and batch_index >= max_batches:
+            break
+        source = batch["source"].to(device, non_blocking=True)
+        side = batch["side"].to(device, non_blocking=True)
+        output = model(source, side, 0.0, compute_rho_targets=True)
+        batch_size = source.shape[0]
+        totals["bpp"] += float(output.rate_bpp.sum())
+        totals["mse"] += float(
+            F.mse_loss(output.conditional_mean, source, reduction="none")
+            .flatten(1).mean(1).sum()
+        )
+        totals["xb_mse"] += float(
+            F.mse_loss(output.target_reconstruction, source, reduction="none")
+            .flatten(1).mean(1).sum()
+        )
+        totals["lpips_vgg"] += float(
+            perceptual(source, output.conditional_mean)
+        ) * batch_size
+        totals["rho_loss"] += float(reliability_loss(output)) * batch_size
+        totals["rho_mae"] += float(torch.stack([
+            (prediction - target).abs().mean()
+            for prediction, target in zip(output.rho_maps, output.rho_targets)
+        ]).mean()) * batch_size
+        totals["nll"] += float(conditional_nll(source, output)) * batch_size
+        count += batch_size
+    if count == 0:
+        raise RuntimeError("validation loader produced no samples")
+    result = {key: value / count for key, value in totals.items()}
+    result["psnr"] = -10.0 * math.log10(max(result["mse"], 1e-10))
+    result["xb_psnr"] = -10.0 * math.log10(max(result["xb_mse"], 1e-10))
+    return result
 
 
-def save_checkpoint(
-    path: Path,
-    model: CRDIC,
-    optimizer: torch.optim.Optimizer,
-    epoch: int,
-    rows: list[dict[str, float]],
-    source_checkpoint: str,
-) -> None:
+def save_checkpoint(path, model, optimizer, epoch, validation,
+                    source_checkpoint, config):
     temporary = path.with_suffix(path.suffix + ".tmp")
     torch.save({
         "epoch": epoch,
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
-        "validation": rows,
+        "validation": validation,
         "source_checkpoint": source_checkpoint,
-        "stage": "crdic_stage2_stochastic",
+        "stage": "crdic_stage2_deterministic_si_residual",
+        "objective": {
+            "lambda_mse": 1.0,
+            "lambda_rho": config["stage2_lambda_rho"],
+            "lambda_nll": config["stage2_lambda_nll"],
+            "lambda_lpips": 0.0,
+        },
     }, temporary)
     temporary.replace(path)
 
 
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--dataset", choices=["kitti_stereo", "cityscapes", "instereo2k"], default="kitti_stereo")
+    parser.add_argument(
+        "--dataset",
+        choices=["kitti_stereo", "cityscapes", "instereo2k"],
+        default="kitti_stereo",
+    )
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--epochs", type=int, default=60)
-    parser.add_argument("--patience", type=int, default=12)
-    parser.add_argument("--min-relative-improvement", type=float, default=1e-3)
-    parser.add_argument("--max-train-batches", type=int, default=0)
+    parser.add_argument("--epochs", type=int, default=1000)
+    parser.add_argument("--patience", type=int, default=40)
+    parser.add_argument("--min-relative-improvement", type=float, default=5e-4)
     parser.add_argument("--max-val-batches", type=int, default=40)
+    parser.add_argument(
+        "--resume-training",
+        action="store_true",
+        help="Continue Stage 2 without resetting learned SI and reliability heads.",
+    )
     args = parser.parse_args()
 
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
@@ -118,24 +117,27 @@ def main() -> None:
     model = make_model(config).to(device)
     checkpoint = torch.load(args.checkpoint, map_location="cpu")
     model.load_state_dict(checkpoint["model"], strict=True)
+    if not args.resume_training:
+        nn.init.zeros_(model.mean_head.weight)
+        nn.init.zeros_(model.mean_head.bias)
+        model.reset_reliability_heads()
     parameters = stage2_parameters(model)
-    optimizer = torch.optim.Adam(parameters, lr=config["learning_rate"])
+    optimizer = torch.optim.Adam(parameters, lr=config["stage2_learning_rate"])
+    if args.resume_training and checkpoint.get("optimizer") is not None:
+        optimizer.load_state_dict(checkpoint["optimizer"])
     perceptual = VGGPerceptualLoss().to(device).eval()
     datasets = make_datasets(config, args.dataset)
     train_loader = make_loader(datasets["train"], config, "train")
     validation_loader = make_loader(datasets["val"], config, "val")
 
     fields = [
-        "epoch", "tau", "bpp", "psnr", "lpips_vgg",
-        "rho", "beta_target", "stochastic_rms",
-        "pair_lpips_vgg", "best",
+        "epoch", "bpp", "mse", "xb_mse", "psnr", "xb_psnr",
+        "lpips_vgg", "rho_loss", "rho_mae", "nll", "selection_score", "best",
     ]
     table_path = output_dir / "validation_metrics.csv"
     with table_path.open("w", newline="", encoding="utf-8") as handle:
         csv.DictWriter(handle, fieldnames=fields).writeheader()
 
-    validation_taus = [float(value) for value in config["validation_taus"]]
-    selection_tau = 0.05
     best_score = math.inf
     plateau_score = math.inf
     stale = 0
@@ -143,41 +145,29 @@ def main() -> None:
         if epoch > 0:
             model.train()
             perceptual.eval()
-            for batch_index, batch in enumerate(train_loader):
-                if args.max_train_batches > 0 and batch_index >= args.max_train_batches:
-                    break
+            for batch in train_loader:
                 source = batch["source"].to(device, non_blocking=True)
                 side = batch["side"].to(device, non_blocking=True)
-                tau = torch.empty((), device=device).uniform_(
-                    config["tau_min"], config["tau_max"]
-                )
                 optimizer.zero_grad(set_to_none=True)
-                sampled = model(source, side, tau, compute_rho_targets=False)
-                losses = stochastic_objective(
-                    source,
-                    sampled,
-                    perceptual,
-                    config["stage2_lambda_mse"],
-                    config["stage2_lambda_lpips"],
+                output = model(source, side, 0.0, compute_rho_targets=True)
+                mse = F.mse_loss(output.conditional_mean, source)
+                loss = (
+                    mse
+                    + config["stage2_lambda_rho"] * reliability_loss(output)
+                    + config["stage2_lambda_nll"] * conditional_nll(source, output)
                 )
-                if not torch.isfinite(losses["total"]):
-                    raise RuntimeError(f"nonfinite loss at epoch {epoch}, batch {batch_index}")
-                losses["total"].backward()
-                gradient_norm = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
-                if not torch.isfinite(gradient_norm):
-                    raise RuntimeError(f"nonfinite gradient at epoch {epoch}, batch {batch_index}")
+                if not torch.isfinite(loss):
+                    raise RuntimeError(f"nonfinite loss at epoch {epoch}")
+                loss.backward()
+                norm = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
+                if not torch.isfinite(norm):
+                    raise RuntimeError(f"nonfinite gradient at epoch {epoch}")
                 optimizer.step()
 
-        rows = evaluate(
-            model, perceptual, validation_loader, device, validation_taus,
-            config["seed"] + 9001, args.max_val_batches,
-        )
-        selected = min(rows, key=lambda row: abs(row["tau"] - selection_tau))
-        score = (
-            config["stage2_lambda_mse"] * 10.0 ** (-selected["psnr"] / 10.0)
-            + config["stage2_lambda_lpips"] * selected["lpips_vgg"]
-        )
-        is_best = score < best_score - 1e-6
+        validation = evaluate(model, perceptual, validation_loader, device,
+                              args.max_val_batches)
+        score = validation["mse"]
+        is_best = score < best_score - 1e-9
         if is_best:
             best_score = score
         meaningful = (
@@ -189,33 +179,28 @@ def main() -> None:
             stale = 0
         elif epoch > 0:
             stale += 1
+        row = {
+            "epoch": epoch, **validation, "selection_score": score,
+            "best": "yes" if is_best else "",
+        }
         with table_path.open("a", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=fields)
-            for row in rows:
-                writer.writerow({"epoch": epoch, **row, "best": "yes" if is_best else ""})
-        save_checkpoint(output_dir / "latest.pt", model, optimizer, epoch, rows, args.checkpoint)
+            csv.DictWriter(handle, fieldnames=fields).writerow(row)
+        save_checkpoint(output_dir / "latest.pt", model, optimizer, epoch,
+                        validation, args.checkpoint, config)
         if is_best:
-            save_checkpoint(output_dir / "best.pt", model, optimizer, epoch, rows, args.checkpoint)
+            save_checkpoint(output_dir / "best.pt", model, optimizer, epoch,
+                            validation, args.checkpoint, config)
         print(
-            f"epoch {epoch:03d} | best {'yes' if is_best else 'no'} | "
-            f"meaningful {'yes' if meaningful else 'no'} | stale {stale} | score {score:.5f}",
-            flush=True,
+            f"{epoch:04d} | bpp {validation['bpp']:.5f} | "
+            f"PSNR-mu {validation['psnr']:.3f} | "
+            f"PSNR-XB {validation['xb_psnr']:.3f} | "
+            f"LPIPS-monitor {validation['lpips_vgg']:.4f} | "
+            f"rho-MAE {validation['rho_mae']:.4f} | "
+            f"NLL {validation['nll']:.4f} | "
+            f"best {'yes' if is_best else 'no'} | stale {stale}", flush=True,
         )
-        print(" tau |   bpp |  PSNR | LPIPS-VGG | rho | beta | noise-RMS | diversity", flush=True)
-        for row in rows:
-            print(
-                f"{row['tau']:5.3f} | {row['bpp']:.4f} | {row['psnr']:5.2f} | "
-                f"{row['lpips_vgg']:.4f} | {row['rho']:.3f} | "
-                f"{row['beta_target']:.3f} | "
-                f"{row['stochastic_rms']:.5f} | {row['pair_lpips_vgg']:.5f}",
-                flush=True,
-            )
         if epoch > 0 and stale >= args.patience:
-            print(
-                f"converged after {args.patience} epochs without "
-                f"{100.0 * args.min_relative_improvement:.3f}% relative score improvement",
-                flush=True,
-            )
+            print(f"converged after {args.patience} stale epochs", flush=True)
             break
 
 
