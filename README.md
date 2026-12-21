@@ -171,7 +171,7 @@ If you are interested in distributed image compression, please also check out ou
 | Method | Venue | Links |
 | :--- | :---: | :--- |
 | **CODIC** | IEEE TMM 2026 | [GitHub](https://github.com/Mommqq/CODIC) · [DOI](https://doi.org/10.1109/TMM.2026.3718254) |
-| **MDIC** | CVPR 2026 | [GitHub](https://github.com/Mommqq/MDIC) |
+| **MDIC** | CVPR 2026 | [GitHub](https://github.com/Mommqq/MDIC) · [Project Page](https://mommqq.github.io/MDIC-proj/) · [arXiv](https://arxiv.org/abs/2605.22061) |
 | **SPDIC** | DCC | [GitHub](https://github.com/Mommqq/SPDIC) · [Project Page](https://mommqq.github.io/SPDIC-Demo/) · arXiv *(coming soon)* |
 
 We welcome discussion and collaboration. Visit our [team homepage](https://junwzhou.github.io/zh/) and [personal homepage](https://mommqq.github.io/guojunxu/) to learn more about our work.
