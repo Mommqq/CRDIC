@@ -18,6 +18,7 @@
   <a href="https://openreview.net/forum?id=uC7jTkyBnD"><img src="https://img.shields.io/badge/ICLR-2027-1d4ed8?style=flat-square" alt="ICLR 2027"></a>
   <a href="https://mommqq.github.io/CRDIC-project/"><img src="https://img.shields.io/badge/Project-Page-0f766e?style=flat-square" alt="Project Page"></a>
   <a href="https://openreview.net/forum?id=uC7jTkyBnD"><img src="https://img.shields.io/badge/Paper-OpenReview-8b1e24?style=flat-square" alt="OpenReview"></a>
+  <a href="https://arxiv.org/abs/2612.32081"><img src="https://img.shields.io/badge/arXiv-2612.32081-b31b1b?style=flat-square" alt="arXiv"></a>
   <a href="https://github.com/Mommqq/CRDIC/releases/tag/v1.0-weights"><img src="https://img.shields.io/badge/Weights-v1.0-2563eb?style=flat-square" alt="Pretrained Weights"></a>
 </p>
 
@@ -172,6 +173,6 @@ If you are interested in distributed image compression, please also check out ou
 | :--- | :---: | :--- |
 | **CODIC** | IEEE TMM 2026 | [GitHub](https://github.com/Mommqq/CODIC) · [DOI](https://doi.org/10.1109/TMM.2026.3718254) |
 | **MDIC** | CVPR 2026 | [GitHub](https://github.com/Mommqq/MDIC) · [Project Page](https://mommqq.github.io/MDIC-proj/) · [arXiv](https://arxiv.org/abs/2605.22061) |
-| **SPDIC** | DCC | [GitHub](https://github.com/Mommqq/SPDIC) · [Project Page](https://mommqq.github.io/SPDIC-Demo/) · arXiv *(coming soon)* |
+| **SPDIC** | DCC 2027 | [GitHub](https://github.com/Mommqq/SPDIC) · [Project Page](https://mommqq.github.io/SPDIC-Demo/) · [arXiv](https://arxiv.org/abs/2612.32005) |
 
 We welcome discussion and collaboration. Visit our [team homepage](https://junwzhou.github.io/zh/) and [personal homepage](https://mommqq.github.io/guojunxu/) to learn more about our work.
